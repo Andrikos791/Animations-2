@@ -1,0 +1,86 @@
+name: Cartoon 2.5D Video Render (Blendersiz)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scene_file:
+        description: 'Sahne dosyasi (bos birakirsan ornek night-baker calisir)'
+        required: true
+        default: 'cartoon/examples/night-baker.js'
+        type: string
+      format:
+        description: 'Video boyutu (dikey 9:16 veya yatay 16:9)'
+        required: true
+        default: '1080x1920'
+        type: choice
+        options:
+          - '1080x1920'
+          - '1920x1080'
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js 20 kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Zip dosyasini ac ve Linux CPU icin ayarla
+        run: |
+          mkdir -p _work
+          ZIP_FILE=$(ls -1 *.zip | grep -i yunus | head -n 1)
+          echo "Bulunan zip: $ZIP_FILE"
+          unzip -q -o "$ZIP_FILE" -d _work
+          ROOT_DIR=$(find _work -maxdepth 2 -name cartoon -type d | head -n 1 | xargs dirname)
+          echo "ROOT_DIR=$ROOT_DIR" >> $GITHUB_ENV
+          python3 - "$ROOT_DIR/cartoon/make.mjs" << 'PY'
+          import sys
+          p = sys.argv[1]
+          with open(p, 'r', encoding='utf-8') as f:
+              c = f.read()
+          if 'SWIFTSHADER' not in c:
+              c = c.replace(
+                  "'--enable-gpu', '--ignore-gpu-blocklist',",
+                  "'--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu-sandbox', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',"
+              )
+              c = c.replace(
+                  "{width: 1080, height: 1920, deviceScaleFactor: 1, mobile: false}",
+                  "{width: Number(process.env.VIDEO_WIDTH || 1080), height: Number(process.env.VIDEO_HEIGHT || 1920), deviceScaleFactor: 1, mobile: false}"
+              )
+              c = c.replace("'-preset', 'slow'", "'-preset', 'veryfast'")
+              with open(p, 'w', encoding='utf-8') as f:
+                  f.write(c)
+          print("make.mjs Linux CPU icin hazirlandi.")
+          PY
+
+      - name: Three.js ve FFmpeg hazirla
+        run: |
+          npm --prefix "$ROOT_DIR/web" install --no-audit --no-fund
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg chromium-browser || sudo apt-get install -y -qq ffmpeg chromium || true
+          CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)
+          if [ -z "$CHROME_BIN" ]; then
+            npx -y @puppeteer/browsers install chrome@stable --path /tmp/chrome
+            CHROME_BIN=$(find /tmp/chrome -name chrome -type f | head -n 1)
+          fi
+          echo "CHROME=$CHROME_BIN" >> $GITHUB_ENV
+
+      - name: Videoyu render et (Blendersiz CPU)
+        env:
+          SWIFTSHADER: '1'
+        run: |
+          W=$(echo "${{ inputs.format }}" | cut -d'x' -f1)
+          H=$(echo "${{ inputs.format }}" | cut -d'x' -f2)
+          SCENE_PATH="$ROOT_DIR/${{ inputs.scene_file }}"
+          if [ -f "${{ inputs.scene_file }}" ]; then SCENE_PATH="${{ inputs.scene_file }}"; fi
+          VIDEO_WIDTH=$W VIDEO_HEIGHT=$H node "$ROOT_DIR/cartoon/make.mjs" "$SCENE_PATH" out/video.mp4
+
+      - name: MP4 dosyasini yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hazir-cartoon-video
+          path: out/video.mp4
